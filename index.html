@@ -108,7 +108,6 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 <div class="dock">
   <button id="scanBtn" aria-label="Scan barcode">▮▯▮</button>
   <button class="primary" id="snap">📷 Snap meal</button>
-  <button id="galleryBtn" aria-label="Choose photo">🖼️</button>
   <button id="addBtn" aria-label="Add food">＋</button>
 </div>
 <input type="file" id="file" accept="image/*" capture="environment" hidden>
@@ -142,6 +141,14 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
   <label>Or type the barcode number</label>
   <div class="row"><input id="codeInput" inputmode="numeric" placeholder="e.g. 5449000000996"><button id="codeGo" style="flex:none">Look up</button></div>
   <div class="row" style="margin-top:12px"><button id="scanClose">Close</button></div>
+</div></div>
+
+<!-- Photo source sheet -->
+<div class="sheet" id="photoSrc"><div>
+  <h2 style="margin-top:0">Add a meal photo</h2>
+  <button class="primary" id="srcCamera" style="width:100%;margin-bottom:8px">📷 Take a photo</button>
+  <button id="srcGallery" style="width:100%;margin-bottom:8px">🖼️ Choose from gallery</button>
+  <button id="srcCancel" style="width:100%">Cancel</button>
 </div></div>
 
 <!-- Add sheet -->
@@ -483,7 +490,10 @@ $('save').onclick = () => {
 
 /* ---------- photo ---------- */
 function snapPhoto() { $('file').click(); }
-$('snap').onclick = () => { curMeal = null; snapPhoto(); };
+$('snap').onclick = () => { curMeal = null; $('photoSrc').classList.add('open'); };
+$('srcCamera').onclick = () => { $('photoSrc').classList.remove('open'); $('file').click(); };
+$('srcGallery').onclick = () => { $('photoSrc').classList.remove('open'); $('fileGallery').click(); };
+$('srcCancel').onclick = () => $('photoSrc').classList.remove('open');
 const onPhoto = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
@@ -501,7 +511,6 @@ const onPhoto = async e => {
 };
 $('file').onchange = onPhoto;
 $('fileGallery').onchange = onPhoto;
-$('galleryBtn').onclick = () => { curMeal = null; $('fileGallery').click(); };
 
 /* ---------- barcode ---------- */
 let scanStream = null, scanTimer = null, zxReader = null, scanBusy = false;
