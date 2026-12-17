@@ -213,8 +213,9 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
   <label>AI API key for photo estimates — Anthropic (sk-ant-…) or Google Gemini key. Stored only on this device.</label><input id="key" type="password" placeholder="paste your key" autocomplete="off">
   <div class="mute" id="keyStatus" style="margin-top:4px"></div>
   <label>USDA API key (optional — get a free one at fdc.nal.usda.gov/api-key-signup for a higher barcode lookup limit)</label><input id="usdaKey" placeholder="leave blank to use the shared demo key">
-  <label style="margin-top:16px"><input type="checkbox" id="remOn"> Remind me to log meals</label>
-  <div class="row"><div><label>Breakfast</label><input type="time" id="tBreakfast"></div><div><label>Lunch</label><input type="time" id="tLunch"></div><div><label>Dinner</label><input type="time" id="tDinner"></div></div>
+  <label style="margin-top:16px"><input type="checkbox" id="hideB"> I don’t eat breakfast — hide it</label>
+  <label style="margin-top:12px"><input type="checkbox" id="remOn"> Remind me to log meals</label>
+  <div class="row"><div id="tBreakfastWrap"><label>Breakfast</label><input type="time" id="tBreakfast"></div><div><label>Lunch</label><input type="time" id="tLunch"></div><div><label>Dinner</label><input type="time" id="tDinner"></div></div>
   <div class="row" style="margin-top:8px"><button id="remNotif">Allow notifications</button><button id="remIcs">Add to calendar</button></div>
   <div class="mute" id="remInfo" style="margin-top:6px">Notifications show while the app is open or in the background. For alerts when the app is closed, use “Add to calendar”.</div>
   <div class="row" style="margin-top:12px"><button id="exportBtn">Export data</button><button class="primary" id="saveSettings">Done</button></div>
@@ -225,7 +226,7 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 
 <script>
 const MODEL = 'claude-sonnet-5-5';
-const APP_VERSION = 'v12 · AI name estimate';
+const APP_VERSION = 'v13 · hide breakfast option';
 const MEALS = [['breakfast','🍳 Breakfast'],['lunch','🥪 Lunch'],['dinner','🍽️ Dinner'],['snack','🍎 Snacks']];
 const $ = id => document.getElementById(id);
 const store = {
@@ -268,7 +269,8 @@ const plan = () => calcPlan(getProfile(), latestWeight());
 const goal = () => plan()?.target ?? store.get('goal', 2000);
 const wgoal = () => store.get('wgoal', 2500);
 const getWater = () => store.get('water', {});
-const guessMeal = () => { const n = new Date(), h = n.getHours() + n.getMinutes() / 60; return h < 10.5 ? 'breakfast' : h < 15 ? 'lunch' : h < 17 ? 'snack' : h < 21.5 ? 'dinner' : 'snack'; };
+const hideB = () => !!store.get('hideBreakfast', false);
+const guessMeal = () => { const n = new Date(), h = n.getHours() + n.getMinutes() / 60; return h < 10.5 ? (hideB() ? 'snack' : 'breakfast') : h < 15 ? 'lunch' : h < 17 ? 'snack' : h < 21.5 ? 'dinner' : 'snack'; };
 const stamp = () => { const n = new Date(); return new Date(day.getFullYear(), day.getMonth(), day.getDate(), n.getHours(), n.getMinutes(), n.getSeconds()).getTime(); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -302,6 +304,7 @@ function render() {
   $('meals').innerHTML = '';
   MEALS.forEach(([key, label]) => {
     const list = entries.filter(e => (e.meal || 'snack') === key);
+    if (key === 'breakfast' && hideB() && !list.length) return;
     const card = document.createElement('div'); card.className = 'card';
     card.innerHTML = `<div class="mealhead"><span>${label}<small>${sum(list, 'calories')} kcal</small></span><button class="ghost" data-add="${key}">＋</button></div>` +
       (list.length ? '' : '<div class="empty">Nothing logged</div>');
@@ -351,7 +354,7 @@ function checkReminders() {
   const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
   const entries = getLog()[dayKey(now)] || [], done = store.get('remDone', {});
   if (done.day !== dayKey(now)) { done.day = dayKey(now); done.meals = {}; }
-  for (const key of ['breakfast', 'lunch', 'dinner']) {
+  for (const key of ['breakfast', 'lunch', 'dinner'].filter(k => k !== 'breakfast' || !hideB())) {
     const [h, m] = (rem.times[key] || '').split(':').map(Number); if (isNaN(h)) continue;
     const at = h * 60 + m;
     if (mins >= at && mins < at + 180 && !done.meals[key] && !entries.some(e => e.meal === key)) {
@@ -370,7 +373,7 @@ setInterval(checkReminders, 30000);
 function downloadIcs() {
   const rem = getRem(), now = new Date(), pad = n => String(n).padStart(2, '0');
   const d = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
-  const ev = ['breakfast', 'lunch', 'dinner'].map(key => {
+  const ev = ['breakfast', 'lunch', 'dinner'].filter(k => k !== 'breakfast' || !hideB()).map(key => {
     const [h, m] = rem.times[key].split(':'), end = new Date(2000, 0, 1, +h, +m + 15);
     return ['BEGIN:VEVENT', `UID:calorie-snap-${key}@calorie-snap`, `DTSTAMP:${d}T000000Z`,
       `DTSTART:${d}T${h}${m}00`, `DTEND:${d}T${pad(end.getHours())}${pad(end.getMinutes())}00`,
@@ -454,7 +457,8 @@ async function analyze(b64, prompt = FOOD_PROMPT) {
 const namePrompt = name => `Give typical nutrition for this packaged or common food: "${name}". Use the standard single serving or one package/bar as normally sold. Respond with ONLY JSON: {"meal":"short name","items":[{"name":"product, serving size (e.g. 1 bar, 50g)","calories":int,"protein":int,"carbs":int,"fat":int}],"notes":"one short line: this is an estimate from the product name"}. Macros in grams. If you do not recognise it, give your best generic estimate and say so in notes.`;
 
 /* ---------- review sheet ---------- */
-$('mealSel').innerHTML = MEALS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+const fillMealSel = () => { $('mealSel').innerHTML = MEALS.filter(m => m[0] !== 'breakfast' || !hideB()).map(([k, l]) => `<option value="${k}">${l}</option>`).join(''); };
+fillMealSel();
 $('mealSel').onchange = e => draft.meal = e.target.value;
 
 function renderItems() {
@@ -732,9 +736,10 @@ $('planSave').onclick = () => {
 const nav = n => { day.setDate(day.getDate() + n); followToday = dayKey(day) === dayKey(new Date()); render(); };
 $('prev').onclick = () => nav(-1);
 $('next').onclick = () => { if (dayKey(day) < dayKey(new Date())) nav(1); };
-$('openSettings').onclick = () => { const rm = getRem(); $('remOn').checked = rm.on; $('tBreakfast').value = rm.times.breakfast; $('tLunch').value = rm.times.lunch; $('tDinner').value = rm.times.dinner; $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); keyStatus(); $('usdaKey').value = store.get('usdaKey', ''); $('settings').classList.add('open'); };
+$('openSettings').onclick = () => { $('hideB').checked = hideB(); $('tBreakfastWrap').hidden = hideB(); const rm = getRem(); $('remOn').checked = rm.on; $('tBreakfast').value = rm.times.breakfast; $('tLunch').value = rm.times.lunch; $('tDinner').value = rm.times.dinner; $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); keyStatus(); $('usdaKey').value = store.get('usdaKey', ''); $('settings').classList.add('open'); };
 $('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000); store.set('wgoal', +$('wgoalIn').value || 2500); store.set('key', $('key').value.trim()); store.set('usdaKey', $('usdaKey').value.trim()); saveRem(); checkReminders(); $('settings').classList.remove('open'); render(); };
 const keyStatus = () => { const k = store.get('key', ''); $('keyStatus').textContent = k ? `✓ Key saved on this device (${k.startsWith('sk-ant') ? 'Anthropic' : 'Google Gemini'}, ends in …${k.slice(-4)})` : 'No key saved yet.'; $('keyStatus').style.color = k ? 'var(--accent)' : 'var(--warn)'; };
+$('hideB').onchange = () => { store.set('hideBreakfast', $('hideB').checked); $('tBreakfastWrap').hidden = $('hideB').checked; fillMealSel(); render(); };
 $('key').oninput = () => { store.set('key', $('key').value.trim()); keyStatus(); };
 $('usdaKey').oninput = () => store.set('usdaKey', $('usdaKey').value.trim());
 $('verInfo').textContent = 'App version: ' + APP_VERSION + ' · “Update app” fetches the newest version and keeps your data.';
