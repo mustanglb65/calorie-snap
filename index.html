@@ -41,7 +41,7 @@ button.ghost{background:none;color:var(--mute);padding:8px}
 .water .bar i{display:block;height:100%;background:var(--water);width:0;transition:width .3s}
 .water .row button{padding:10px}
 .dock{position:fixed;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:10px;justify-content:center;padding:0 16px}
-.dock button{box-shadow:0 8px 30px #0008;border-radius:30px;padding:16px 20px}
+.dock button{box-shadow:0 8px 30px #0008;border-radius:30px;padding:16px 18px}
 .dock .primary{flex:1.4;max-width:220px;font-size:17px}
 .sheet{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;z-index:5}
 .sheet.open{display:flex}
@@ -104,11 +104,13 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
 </main>
 
 <div class="dock">
-  <button id="scanBtn">▮▯▮ Scan</button>
+  <button id="scanBtn" aria-label="Scan barcode">▮▯▮</button>
   <button class="primary" id="snap">📷 Snap meal</button>
-  <button id="addBtn">＋</button>
+  <button id="galleryBtn" aria-label="Choose photo">🖼️</button>
+  <button id="addBtn" aria-label="Add food">＋</button>
 </div>
 <input type="file" id="file" accept="image/*" capture="environment" hidden>
+<input type="file" id="fileGallery" accept="image/*" hidden>
 
 <!-- Review sheet -->
 <div class="sheet" id="review"><div>
@@ -143,7 +145,8 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
 <!-- Add sheet -->
 <div class="sheet" id="add"><div>
   <h2 style="margin-top:0">Add food</h2>
-  <div class="row"><button id="addManual">✏️ Enter manually</button><button id="addSnap">📷 Photo</button><button id="addScan">▮▯▮ Barcode</button></div>
+  <div class="row"><button id="addSnap">📷 Take photo</button><button id="addGallery">🖼️ Choose photo</button></div>
+  <div class="row" style="margin-top:8px"><button id="addScan">▮▯▮ Barcode</button><button id="addManual">✏️ Enter manually</button></div>
   <label style="margin-top:16px">Recent foods (tap to log again)</label>
   <div id="recents"></div>
   <div class="row" style="margin-top:12px"><button id="addClose">Close</button></div>
@@ -423,7 +426,7 @@ $('save').onclick = () => {
 /* ---------- photo ---------- */
 function snapPhoto() { $('file').click(); }
 $('snap').onclick = () => { curMeal = null; snapPhoto(); };
-$('file').onchange = async e => {
+const onPhoto = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   const img = await loadImg(f);
@@ -438,6 +441,9 @@ $('file').onchange = async e => {
   } catch (x) { $('err').textContent = x.message; }
   showForm();
 };
+$('file').onchange = onPhoto;
+$('fileGallery').onchange = onPhoto;
+$('galleryBtn').onclick = () => { curMeal = null; $('fileGallery').click(); };
 
 /* ---------- barcode ---------- */
 let scanStream = null, scanTimer = null, zxReader = null, scanBusy = false;
@@ -560,6 +566,7 @@ function openAdd() {
 }
 $('addBtn').onclick = () => { curMeal = null; openAdd(); };
 $('addClose').onclick = () => { $('add').classList.remove('open'); curMeal = null; };
+$('addGallery').onclick = () => { $('add').classList.remove('open'); $('fileGallery').click(); };
 $('addSnap').onclick = () => { $('add').classList.remove('open'); snapPhoto(); };
 $('addScan').onclick = () => { $('add').classList.remove('open'); startScan(); };
 $('addManual').onclick = () => {
