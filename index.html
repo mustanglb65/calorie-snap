@@ -62,6 +62,14 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
 .chart i{display:block;width:100%;border-radius:6px 6px 0 0;background:var(--accent);min-height:2px}
 .chart i.over{background:var(--warn)}
 .chart span{font-size:11px;color:var(--mute);margin-top:4px}
+.chatlog{height:46vh;overflow:auto;margin:8px 0;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:88%;padding:10px 12px;border-radius:14px;font-size:15px;white-space:pre-wrap;word-break:break-word}
+.msg.user{align-self:flex-end;background:#1f3a2a}
+.msg.ai{align-self:flex-start;background:var(--bg);border:1px solid var(--line)}
+.msg.ai.err{color:var(--warn)}
+.msg button{display:block;margin-top:8px;padding:8px 12px;font-size:14px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.chips button{font-size:13px;padding:8px 10px;border-radius:16px}
 .toast.tap{cursor:pointer}
 input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 .toast{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#1f3a2a;border:1px solid var(--accent);color:var(--text);padding:12px 18px;border-radius:14px;z-index:9;display:none;text-align:center;max-width:90%}
@@ -94,6 +102,8 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 
   <div class="card" id="macroCard"></div>
 
+  <div class="card" id="exCard" hidden></div>
+
   <div class="card water">
     <div class="mealhead"><span>💧 Water</span><span><b id="wml">0</b><small> / <span id="wgoal"></span> ml</small></span></div>
     <div class="bar"><i id="wbar"></i></div>
@@ -108,6 +118,7 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 <div class="dock">
   <button id="scanBtn" aria-label="Scan barcode">▮▯▮</button>
   <button class="primary" id="snap">📷 Snap meal</button>
+  <button id="chatBtn" aria-label="Ask AI">💬</button>
   <button id="addBtn" aria-label="Add food">＋</button>
 </div>
 <input type="file" id="file" accept="image/*" capture="environment" hidden>
@@ -142,6 +153,17 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
   <label>Or type the barcode number</label>
   <div class="row"><input id="codeInput" inputmode="numeric" placeholder="e.g. 5449000000996"><button id="codeGo" style="flex:none">Look up</button></div>
   <div class="row" style="margin-top:12px"><button id="scanClose">Close</button></div>
+</div></div>
+
+<!-- Chat sheet -->
+<div class="sheet" id="chat"><div>
+  <div class="mealhead"><span>💬 Ask the AI</span><button class="ghost" id="chatClear">Clear</button></div>
+  <div class="mute">Ask about calories, macros, food swaps, or how many calories an activity burns (e.g. working on your car).</div>
+  <div class="chatlog" id="chatLog"></div>
+  <div class="chips" id="chips"></div>
+  <div class="row"><input id="chatIn" placeholder="Ask anything about food or calories…" autocomplete="off"><button class="primary" id="chatSend" style="flex:none">Send</button></div>
+  <div class="row" style="margin-top:8px"><button id="chatClose">Close</button></div>
+  <div class="mute" style="margin-top:6px">AI answers are estimates, not medical advice.</div>
 </div></div>
 
 <!-- Photo source sheet -->
@@ -226,7 +248,7 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 
 <script>
 const MODEL = 'claude-sonnet-5-5';
-const APP_VERSION = 'v13 · hide breakfast option';
+const APP_VERSION = 'v14 · AI assistant + exercise';
 const MEALS = [['breakfast','🍳 Breakfast'],['lunch','🥪 Lunch'],['dinner','🍽️ Dinner'],['snack','🍎 Snacks']];
 const $ = id => document.getElementById(id);
 const store = {
@@ -269,6 +291,8 @@ const plan = () => calcPlan(getProfile(), latestWeight());
 const goal = () => plan()?.target ?? store.get('goal', 2000);
 const wgoal = () => store.get('wgoal', 2500);
 const getWater = () => store.get('water', {});
+const getEx = () => store.get('exercise', {});
+const burnedOn = k => (getEx()[k] || []).reduce((a, e) => a + e.kcal, 0);
 const hideB = () => !!store.get('hideBreakfast', false);
 const guessMeal = () => { const n = new Date(), h = n.getHours() + n.getMinutes() / 60; return h < 10.5 ? (hideB() ? 'snack' : 'breakfast') : h < 15 ? 'lunch' : h < 17 ? 'snack' : h < 21.5 ? 'dinner' : 'snack'; };
 const stamp = () => { const n = new Date(); return new Date(day.getFullYear(), day.getMonth(), day.getDate(), n.getHours(), n.getMinutes(), n.getSeconds()).getTime(); };
@@ -284,13 +308,23 @@ function render() {
   const sum = (arr, k) => Math.round(arr.reduce((a, e) => a + (e[k] || 0), 0));
   const total = sum(entries, 'calories');
   $('total').textContent = total;
-  const rem = goal() - total;
-  $('left').textContent = rem >= 0 ? `${rem} left of ${goal()}` : `${-rem} over ${goal()}`;
+  const burned = burnedOn(dayKey(day));
+  const rem = goal() + burned - total;
+  $('left').textContent = rem >= 0 ? `${rem} left of ${goal() + burned}` : `${-rem} over ${goal() + burned}`;
   const pl = plan();
-  $('deficit').textContent = pl ? `Maintenance ${pl.tdee} · ${total <= pl.tdee ? 'deficit' : 'surplus'} ${Math.abs(pl.tdee - total)}` : '';
-  $('arc').setAttribute('stroke-dashoffset', 314 * (1 - Math.min(total / goal(), 1)));
+  $('deficit').textContent = pl ? `Maintenance ${pl.tdee + burned} · ${total <= pl.tdee + burned ? 'deficit' : 'surplus'} ${Math.abs(pl.tdee + burned - total)}` : '';
+  $('arc').setAttribute('stroke-dashoffset', 314 * (1 - Math.min(total / (goal() + burned), 1)));
   $('arc').setAttribute('stroke', rem < 0 ? '#f87171' : '#4ade80');
 
+  const exs = getEx()[dayKey(day)] || [];
+  $('exCard').hidden = !exs.length;
+  $('exCard').innerHTML = `<div class="mealhead"><span>🔥 Exercise<small>${burned} kcal burned</small></span></div>`;
+  exs.forEach(e => {
+    const el = document.createElement('div'); el.className = 'entry';
+    el.innerHTML = `<div class="info"><div class="name">${esc(e.name)}</div></div><div class="kcal">+${e.kcal}</div><button class="ghost">✕</button>`;
+    el.querySelector('button').onclick = () => { const all = getEx(); all[dayKey(day)] = all[dayKey(day)].filter(x => x.id !== e.id); store.set('exercise', all); render(); };
+    $('exCard').appendChild(el);
+  });
   const mt = macroTargets(), cols = {protein: '#f472b6', carbs: '#fbbf24', fat: '#a78bfa'};
   $('macroCard').innerHTML = [['protein', 'Protein'], ['carbs', 'Carbs'], ['fat', 'Fat']].map(([k, l]) => {
     const v = sum(entries, k), t = mt[k];
@@ -692,6 +726,82 @@ $('openStats').onclick = openStats;
 $('statsClose').onclick = () => $('stats').classList.remove('open');
 $('weightSave').onclick = () => { const w = store.get('weight', {}), v = parseFloat($('weightIn').value); if (v > 0) w[dayKey(day)] = v; else delete w[dayKey(day)]; store.set('weight', w); openStats(); };
 
+/* ---------- AI assistant ---------- */
+const CHAT_SYS = `You are the friendly nutrition and fitness assistant inside the Calorie Snap app. Answer questions about calories, macros, food, hydration, weight loss/maintenance/gain, and estimating calories burned by activities, including everyday work such as working on a car, cleaning or gardening. Be concise (under 150 words unless asked for more), practical, and honest about uncertainty; give a range and a one-line why (for example the MET value and kcal = MET x weight kg x hours). If duration or body weight is missing and unknown from the context, ask one short question or state your assumption. You are not a doctor: for medical conditions, eating disorders, pregnancy or very low calorie diets, suggest a professional. Stay on topic (food, fitness, health). Whenever you estimate calories BURNED for a specific activity and duration, end your reply with one final line in exactly this format: [[BURN: <integer kcal> | <short activity name>]]`;
+const BURN_RE = /\[\[BURN:\s*(\d+)\s*\|\s*([^\]]+?)\s*\]\]/;
+let chatHist = store.get('chat', []);
+function chatContext() {
+  const k = dayKey(new Date()), es = getLog()[k] || [], sum = f => Math.round(es.reduce((a, e) => a + (e[f] || 0), 0));
+  const pl = plan(), pr = getProfile();
+  return `User context today: eaten ${sum('calories')} kcal (protein ${sum('protein')} g, carbs ${sum('carbs')} g, fat ${sum('fat')} g); daily calorie target ${goal()} kcal; calories burned logged today ${burnedOn(k)}; body weight ${pl ? pl.w + ' kg' : (latestWeight() ? latestWeight() + ' kg' : 'unknown')}; height ${pr ? pr.height + ' cm' : 'unknown'}; age ${pr ? pr.age : 'unknown'}; goal ${pr ? pr.goal : 'not set'}.`;
+}
+async function chatAI(history) {
+  const key = store.get('key', '');
+  if (!key) throw new Error('Add your API key in settings (⚙︎) first.');
+  const system = CHAT_SYS + '\n\n' + chatContext();
+  const turns = history.slice(-16);
+  if (key.startsWith('sk-ant')) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: AbortSignal.timeout(60000),
+      headers: {'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'},
+      body: JSON.stringify({model: MODEL, max_tokens: 700, system, messages: turns.map(m => ({role: m.role === 'ai' ? 'assistant' : 'user', content: m.text}))})
+    });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error?.message || 'API error ' + r.status);
+    return d.content.map(c => c.text || '').join('');
+  }
+  let lastErr;
+  for (const model of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 40000);
+    let r;
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST', signal: ctl.signal, headers: {'content-type': 'application/json', 'x-goog-api-key': key},
+        body: JSON.stringify({systemInstruction: {parts: [{text: system}]}, contents: turns.map(m => ({role: m.role === 'ai' ? 'model' : 'user', parts: [{text: m.text}]}))})
+      });
+    } catch (e) { clearTimeout(timer); lastErr = new Error(e.name === 'AbortError' ? 'The AI took too long to answer. Please try again.' : 'Network error — check your connection and try again.'); continue; }
+    clearTimeout(timer);
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { const t = (d.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join(''); if (t) return t; lastErr = new Error('The AI returned no answer. Try rephrasing.'); continue; }
+    lastErr = new Error(d.error?.message || 'API error ' + r.status);
+    if (![429, 500, 503, 404].includes(r.status)) break;
+  }
+  throw lastErr;
+}
+const fmt = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^\s*[*-] /gm, '• ');
+function renderChat() {
+  const log = $('chatLog'); log.innerHTML = '';
+  chatHist.forEach(m => {
+    const el = document.createElement('div'); el.className = 'msg ' + m.role + (m.err ? ' err' : '');
+    const burn = m.role === 'ai' && BURN_RE.exec(m.text);
+    el.innerHTML = fmt(m.text.replace(BURN_RE, '').trim());
+    if (burn) {
+      const b = document.createElement('button'); b.textContent = `🔥 Log ${burn[1]} kcal burned (${burn[2]})`;
+      b.onclick = () => { const all = getEx(), k = dayKey(day); (all[k] ||= []).push({id: Date.now(), name: burn[2], kcal: +burn[1]}); store.set('exercise', all); b.textContent = '✓ Logged'; b.disabled = true; render(); };
+      el.appendChild(b);
+    }
+    log.appendChild(el);
+  });
+  if (chatBusy) { const el = document.createElement('div'); el.className = 'msg ai'; el.textContent = '…'; log.appendChild(el); }
+  log.scrollTop = log.scrollHeight;
+  $('chips').hidden = chatHist.length > 0;
+}
+let chatBusy = false;
+async function sendChat(text) {
+  text = (text || '').trim(); if (!text || chatBusy) return;
+  chatHist.push({role: 'user', text}); $('chatIn').value = ''; chatBusy = true; renderChat();
+  try { chatHist.push({role: 'ai', text: await chatAI(chatHist.filter(m => !m.err))}); }
+  catch (x) { chatHist.push({role: 'ai', text: x.name === 'TimeoutError' ? 'The AI took too long to answer. Please try again.' : x.message, err: true}); }
+  chatBusy = false; store.set('chat', chatHist.filter(m => !m.err).slice(-30)); renderChat();
+}
+['How many calories do I burn working on my car for 2 hours?', 'How much protein should I eat today?', 'Is my daily calorie target realistic?', 'What’s a healthy swap for a chocolate bar?'].forEach(q => {
+  const b = document.createElement('button'); b.textContent = q; b.onclick = () => sendChat(q); $('chips').appendChild(b);
+});
+$('chatBtn').onclick = () => { $('chat').classList.add('open'); renderChat(); };
+$('chatClose').onclick = () => $('chat').classList.remove('open');
+$('chatClear').onclick = () => { chatHist = []; store.set('chat', []); renderChat(); };
+$('chatSend').onclick = () => sendChat($('chatIn').value);
+$('chatIn').onkeydown = e => { if (e.key === 'Enter') sendChat($('chatIn').value); };
+
 /* ---------- goal / deficit planner ---------- */
 function readProfile() {
   const p = {sex: $('pSex').value, age: +$('pAge').value, height: +$('pHeight').value, weight: +$('pWeight').value,
@@ -749,7 +859,7 @@ $('updateApp').onclick = async () => {
   setTimeout(() => location.reload(), 600);
 };
 $('exportBtn').onclick = () => {
-  const blob = new Blob([JSON.stringify({log: getLog(), water: getWater(), weight: store.get('weight', {})}, null, 1)], {type: 'application/json'});
+  const blob = new Blob([JSON.stringify({log: getLog(), water: getWater(), weight: store.get('weight', {}), exercise: getEx()}, null, 1)], {type: 'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'calorie-snap-export.json'; a.click();
 };
 
