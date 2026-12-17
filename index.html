@@ -218,11 +218,14 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
   <div class="row" style="margin-top:8px"><button id="remNotif">Allow notifications</button><button id="remIcs">Add to calendar</button></div>
   <div class="mute" id="remInfo" style="margin-top:6px">Notifications show while the app is open or in the background. For alerts when the app is closed, use “Add to calendar”.</div>
   <div class="row" style="margin-top:12px"><button id="exportBtn">Export data</button><button class="primary" id="saveSettings">Done</button></div>
+  <div class="row" style="margin-top:8px"><button id="updateApp">↻ Update app</button></div>
+  <div class="mute" id="verInfo" style="margin-top:6px"></div>
   <p class="mute">Photos are sent to the AI provider whose key you entered (Anthropic or Google) for analysis. Barcodes are looked up on Open Food Facts, then USDA FoodData Central. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
 </div></div>
 
 <script>
 const MODEL = 'claude-sonnet-5-5';
+const APP_VERSION = 'v12 · AI name estimate';
 const MEALS = [['breakfast','🍳 Breakfast'],['lunch','🥪 Lunch'],['dinner','🍽️ Dinner'],['snack','🍎 Snacks']];
 const $ = id => document.getElementById(id);
 const store = {
@@ -734,6 +737,12 @@ $('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000);
 const keyStatus = () => { const k = store.get('key', ''); $('keyStatus').textContent = k ? `✓ Key saved on this device (${k.startsWith('sk-ant') ? 'Anthropic' : 'Google Gemini'}, ends in …${k.slice(-4)})` : 'No key saved yet.'; $('keyStatus').style.color = k ? 'var(--accent)' : 'var(--warn)'; };
 $('key').oninput = () => { store.set('key', $('key').value.trim()); keyStatus(); };
 $('usdaKey').oninput = () => store.set('usdaKey', $('usdaKey').value.trim());
+$('verInfo').textContent = 'App version: ' + APP_VERSION + ' · “Update app” fetches the newest version and keeps your data.';
+$('updateApp').onclick = async () => {
+  $('updateApp').textContent = 'Updating…';
+  try { (await navigator.serviceWorker.getRegistrations()).forEach(r => r.unregister()); (await caches.keys()).forEach(k => caches.delete(k)); } catch {}
+  setTimeout(() => location.reload(), 600);
+};
 $('exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify({log: getLog(), water: getWater(), weight: store.get('weight', {})}, null, 1)], {type: 'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'calorie-snap-export.json'; a.click();
