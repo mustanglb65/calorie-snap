@@ -62,6 +62,8 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
 .chart i{display:block;width:100%;border-radius:6px 6px 0 0;background:var(--accent);min-height:2px}
 .chart i.over{background:var(--warn)}
 .chart span{font-size:11px;color:var(--mute);margin-top:4px}
+.toast.tap{cursor:pointer}
+input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
 .toast{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#1f3a2a;border:1px solid var(--accent);color:var(--text);padding:12px 18px;border-radius:14px;z-index:9;display:none;text-align:center;max-width:90%}
 </style>
 </head>
@@ -202,6 +204,10 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
   <div><label>Daily water goal (ml)</label><input id="wgoalIn" type="number" inputmode="numeric"></div></div>
   <label>AI API key for photo estimates — Anthropic (sk-ant-…) or Google Gemini key. Stored only on this device.</label><input id="key" type="password" placeholder="paste your key">
   <label>USDA API key (optional — get a free one at fdc.nal.usda.gov/api-key-signup for a higher barcode lookup limit)</label><input id="usdaKey" placeholder="leave blank to use the shared demo key">
+  <label style="margin-top:16px"><input type="checkbox" id="remOn"> Remind me to log meals</label>
+  <div class="row"><div><label>Breakfast</label><input type="time" id="tBreakfast"></div><div><label>Lunch</label><input type="time" id="tLunch"></div><div><label>Dinner</label><input type="time" id="tDinner"></div></div>
+  <div class="row" style="margin-top:8px"><button id="remNotif">Allow notifications</button><button id="remIcs">Add to calendar</button></div>
+  <div class="mute" id="remInfo" style="margin-top:6px">Notifications show while the app is open or in the background. For alerts when the app is closed, use “Add to calendar”.</div>
   <div class="row" style="margin-top:12px"><button id="exportBtn">Export data</button><button class="primary" id="saveSettings">Done</button></div>
   <p class="mute">Photos are sent to the AI provider whose key you entered (Anthropic or Google) for analysis. Barcodes are looked up on Open Food Facts, then USDA FoodData Central. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
 </div></div>
@@ -254,7 +260,7 @@ const guessMeal = () => { const n = new Date(), h = n.getHours() + n.getMinutes(
 const stamp = () => { const n = new Date(); return new Date(day.getFullYear(), day.getMonth(), day.getDate(), n.getHours(), n.getMinutes(), n.getSeconds()).getTime(); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._t); t._t = setTimeout(() => t.style.display = 'none', 6000); }
+function toast(msg, onTap, ms) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; t.className = 'toast' + (onTap ? ' tap' : ''); t.onclick = () => { t.style.display = 'none'; onTap && onTap(); }; clearTimeout(t._t); t._t = setTimeout(() => t.style.display = 'none', ms || 6000); }
 
 /* ---------- main render ---------- */
 function render() {
@@ -318,6 +324,58 @@ function scheduleMidnight() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNewDay(); });
 setInterval(checkNewDay, 30000);
 scheduleMidnight();
+
+/* ---------- meal reminders ---------- */
+const DEF_REM = {on: false, times: {breakfast: '08:00', lunch: '12:30', dinner: '19:00'}};
+const getRem = () => { const r = store.get('rem', null); return r ? {on: !!r.on, times: {...DEF_REM.times, ...r.times}} : DEF_REM; };
+const mealLabel = k => (MEALS.find(m => m[0] === k) || [k, k])[1];
+async function notify(title, body) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try { const reg = await navigator.serviceWorker.ready; await reg.showNotification(title, {body, icon: 'icon.svg', tag: 'meal-' + title}); }
+  catch { try { new Notification(title, {body}); } catch {} }
+}
+function checkReminders() {
+  const rem = getRem(); if (!rem.on || dayKey(day) !== dayKey(new Date())) return;
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+  const entries = getLog()[dayKey(now)] || [], done = store.get('remDone', {});
+  if (done.day !== dayKey(now)) { done.day = dayKey(now); done.meals = {}; }
+  for (const key of ['breakfast', 'lunch', 'dinner']) {
+    const [h, m] = (rem.times[key] || '').split(':').map(Number); if (isNaN(h)) continue;
+    const at = h * 60 + m;
+    if (mins >= at && mins < at + 180 && !done.meals[key] && !entries.some(e => e.meal === key)) {
+      done.meals[key] = true; store.set('remDone', done);
+      const label = mealLabel(key).replace(/^\S+\s/, '');
+      toast(`⏰ Time to log ${label.toLowerCase()} — tap to add`, () => { curMeal = key; openAdd(); }, 15000);
+      notify('Calorie Snap', `Time to log ${label.toLowerCase()}`);
+      break;
+    }
+  }
+  store.set('remDone', done);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkReminders(); });
+setInterval(checkReminders, 30000);
+
+function downloadIcs() {
+  const rem = getRem(), now = new Date(), pad = n => String(n).padStart(2, '0');
+  const d = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const ev = ['breakfast', 'lunch', 'dinner'].map(key => {
+    const [h, m] = rem.times[key].split(':'), end = new Date(2000, 0, 1, +h, +m + 15);
+    return ['BEGIN:VEVENT', `UID:calorie-snap-${key}@calorie-snap`, `DTSTAMP:${d}T000000Z`,
+      `DTSTART:${d}T${h}${m}00`, `DTEND:${d}T${pad(end.getHours())}${pad(end.getMinutes())}00`,
+      'RRULE:FREQ=DAILY', `SUMMARY:Log your ${key}`, 'DESCRIPTION:Open Calorie Snap and log your meal.',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:Log your ${key}`, 'TRIGGER:PT0S', 'END:VALARM', 'END:VEVENT'].join('\r\n');
+  });
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Calorie Snap//EN', ...ev, 'END:VCALENDAR'].join('\r\n') + '\r\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], {type: 'text/calendar'}));
+  a.download = 'calorie-snap-reminders.ics'; a.click();
+}
+$('remIcs').onclick = () => { saveRem(); downloadIcs(); $('remInfo').textContent = 'Open the downloaded file to add daily meal alerts to your calendar. They repeat every day and work even when the app is closed.'; };
+$('remNotif').onclick = async () => {
+  if (!('Notification' in window)) { $('remInfo').textContent = 'This browser doesn’t support notifications. Use “Add to calendar” instead.'; return; }
+  const r = await Notification.requestPermission();
+  $('remInfo').textContent = r === 'granted' ? 'Notifications allowed. You’ll get them while the app is open or in the background.' : 'Notifications are blocked. Enable them in your phone’s browser settings, or use “Add to calendar”.';
+};
+function saveRem() { store.set('rem', {on: $('remOn').checked, times: {breakfast: $('tBreakfast').value || '08:00', lunch: $('tLunch').value || '12:30', dinner: $('tDinner').value || '19:00'}}); }
 
 /* ---------- images + AI ---------- */
 function resize(img, max, q) {
@@ -638,8 +696,8 @@ $('planSave').onclick = () => {
 const nav = n => { day.setDate(day.getDate() + n); followToday = dayKey(day) === dayKey(new Date()); render(); };
 $('prev').onclick = () => nav(-1);
 $('next').onclick = () => { if (dayKey(day) < dayKey(new Date())) nav(1); };
-$('openSettings').onclick = () => { $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); $('usdaKey').value = store.get('usdaKey', ''); $('settings').classList.add('open'); };
-$('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000); store.set('wgoal', +$('wgoalIn').value || 2500); store.set('key', $('key').value.trim()); store.set('usdaKey', $('usdaKey').value.trim()); $('settings').classList.remove('open'); render(); };
+$('openSettings').onclick = () => { const rm = getRem(); $('remOn').checked = rm.on; $('tBreakfast').value = rm.times.breakfast; $('tLunch').value = rm.times.lunch; $('tDinner').value = rm.times.dinner; $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); $('usdaKey').value = store.get('usdaKey', ''); $('settings').classList.add('open'); };
+$('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000); store.set('wgoal', +$('wgoalIn').value || 2500); store.set('key', $('key').value.trim()); store.set('usdaKey', $('usdaKey').value.trim()); saveRem(); checkReminders(); $('settings').classList.remove('open'); render(); };
 $('exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify({log: getLog(), water: getWater(), weight: store.get('weight', {})}, null, 1)], {type: 'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'calorie-snap-export.json'; a.click();
@@ -647,6 +705,7 @@ $('exportBtn').onclick = () => {
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 render();
+checkReminders();
 </script>
 </body>
 </html>
