@@ -198,8 +198,9 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
   <div class="row"><div><label>Daily calorie goal (used if no 🎯 plan is set)</label><input id="goal" type="number" inputmode="numeric"></div>
   <div><label>Daily water goal (ml)</label><input id="wgoalIn" type="number" inputmode="numeric"></div></div>
   <label>Anthropic API key (stored only on this device)</label><input id="key" type="password" placeholder="sk-ant-…">
+  <label>USDA API key (optional — get a free one at fdc.nal.usda.gov/api-key-signup for a higher barcode lookup limit)</label><input id="usdaKey" placeholder="leave blank to use the shared demo key">
   <div class="row" style="margin-top:12px"><button id="exportBtn">Export data</button><button class="primary" id="saveSettings">Done</button></div>
-  <p class="mute">Photos are sent to the Anthropic API for analysis. Barcodes are looked up on Open Food Facts. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
+  <p class="mute">Photos are sent to the Anthropic API for analysis. Barcodes are looked up on Open Food Facts, then USDA FoodData Central. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
 </div></div>
 
 <script>
@@ -437,7 +438,7 @@ function stopScan() {
   try { zxReader?.reset(); } catch {} zxReader = null;
   $('scan').classList.remove('open');
 }
-async function lookup(code) {
+async function lookupOFF(code) {
   const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,nutriments,serving_quantity,nutrition_data_per`);
   const d = await r.json();
   if (d.status !== 1 || !d.product) { const e = new Error('Product not found in the database.'); e.noProduct = true; throw e; }
@@ -455,7 +456,32 @@ async function lookup(code) {
     kcal = (protein || 0) * 4 + (carbs || 0) * 4 + (fat || 0) * 9; estimated = true;
   }
   if (kcal == null) { const e = new Error('This product is in the database but has no nutrition data.'); e.name_ = name; throw e; }
-  return {name, estimated, per100: {calories: kcal, protein: protein || 0, carbs: carbs || 0, fat: fat || 0}, serving: sq || 100};
+  return {source: 'Open Food Facts', name, estimated, per100: {calories: kcal, protein: protein || 0, carbs: carbs || 0, fat: fat || 0}, serving: sq || 100};
+}
+async function lookupUSDA(code) {
+  const key = store.get('usdaKey', '') || 'DEMO_KEY';
+  const r = await fetch(`https://api.nal.usda.gov/fdc/v1/foods/search?api_key=${encodeURIComponent(key)}&dataType=Branded&pageSize=25&query=${encodeURIComponent(code)}`);
+  if (!r.ok) throw new Error('USDA lookup failed (' + r.status + ')');
+  const d = await r.json();
+  const strip = c => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
+  const f = (d.foods || []).find(x => strip(x.gtinUpc) === strip(code));
+  if (!f) return null;
+  const nut = id => { const x = (f.foodNutrients || []).find(n => n.nutrientId === id); return x && isFinite(+x.value) ? +x.value : null; };
+  let kcal = nut(1008) ?? nut(2047) ?? nut(2048);
+  const protein = nut(1003), carbs = nut(1005), fat = nut(1004);
+  let estimated = false;
+  if (kcal == null && (protein != null || carbs != null || fat != null)) { kcal = (protein || 0) * 4 + (carbs || 0) * 4 + (fat || 0) * 9; estimated = true; }
+  if (kcal == null) return null;
+  const name = [f.brandName || f.brandOwner, f.description].filter(Boolean).join(' – ').toLowerCase().replace(/(^|\s|–)\w/g, c => c.toUpperCase());
+  const unit = (f.servingSizeUnit || '').toLowerCase();
+  const serving = (unit === 'g' || unit === 'grm' || unit === 'ml' || unit === 'mlt') && f.servingSize > 0 ? +f.servingSize : 100;
+  return {source: 'USDA FoodData Central', name, estimated, per100: {calories: kcal, protein: protein || 0, carbs: carbs || 0, fat: fat || 0}, serving};
+}
+async function lookup(code) {
+  let first;
+  try { return await lookupOFF(code); } catch (e) { first = e; }
+  try { const u = await lookupUSDA(code); if (u) return u; } catch (e) { /* offline, rate-limited, etc. – keep the first error */ }
+  throw first;
 }
 function applyGrams() {
   const b = draft.barcode, f = (+$('grams').value || 0) / 100;
@@ -471,7 +497,7 @@ async function onCode(code) {
     const p = await lookup(code.trim());
     draft.name = p.name; draft.barcode = {per100: p.per100, grams: p.serving};
     showForm(); applyGrams();
-    $('notes').textContent = p.estimated ? 'Calories worked out from the listed protein, carbs and fat. Adjust the amount you ate.' : 'Nutrition from Open Food Facts. Adjust the amount you ate.';
+    $('notes').textContent = (p.estimated ? 'Calories worked out from the listed protein, carbs and fat. ' : `Nutrition from ${p.source}. `) + 'Adjust the amount you ate.';
   } catch (x) {
     // fall back to manual entry instead of a dead end
     draft.name = x.name_ || ''; draft.barcode = null; draft.items = [{name: draft.name, calories: 0}];
@@ -576,8 +602,8 @@ $('planSave').onclick = () => {
 const nav = n => { day.setDate(day.getDate() + n); followToday = dayKey(day) === dayKey(new Date()); render(); };
 $('prev').onclick = () => nav(-1);
 $('next').onclick = () => { if (dayKey(day) < dayKey(new Date())) nav(1); };
-$('openSettings').onclick = () => { $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); $('settings').classList.add('open'); };
-$('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000); store.set('wgoal', +$('wgoalIn').value || 2500); store.set('key', $('key').value.trim()); $('settings').classList.remove('open'); render(); };
+$('openSettings').onclick = () => { $('goal').value = goal(); $('wgoalIn').value = wgoal(); $('key').value = store.get('key', ''); $('usdaKey').value = store.get('usdaKey', ''); $('settings').classList.add('open'); };
+$('saveSettings').onclick = () => { store.set('goal', +$('goal').value || 2000); store.set('wgoal', +$('wgoalIn').value || 2500); store.set('key', $('key').value.trim()); store.set('usdaKey', $('usdaKey').value.trim()); $('settings').classList.remove('open'); render(); };
 $('exportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify({log: getLog(), water: getWater(), weight: store.get('weight', {})}, null, 1)], {type: 'application/json'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'calorie-snap-export.json'; a.click();
