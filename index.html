@@ -399,6 +399,7 @@ const parseJSON = txt => JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf(
 
 async function analyzeClaude(key, b64) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
+    signal: AbortSignal.timeout(60000),
     method: 'POST',
     headers: {'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'},
     body: JSON.stringify({
@@ -416,15 +417,19 @@ async function analyzeClaude(key, b64) {
 
 async function analyzeGemini(key, b64) {
   let lastErr;
-  for (const model of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {   // fall back if the first is busy
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+  for (const model of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {   // fast model first; fall back if it fails
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 40000);
+    let r;
+    try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
+      signal: ctl.signal,
       headers: {'content-type': 'application/json', 'x-goog-api-key': key},
       body: JSON.stringify({
         contents: [{parts: [{inline_data: {mime_type: 'image/jpeg', data: b64}}, {text: FOOD_PROMPT}]}],
         generationConfig: {responseMimeType: 'application/json'}
       })
-    });
+    }); } catch (e) { clearTimeout(timer); lastErr = new Error(e.name === 'AbortError' ? 'The AI took too long to answer. Please try again.' : 'Network error — check your connection and try again.'); continue; }
+    clearTimeout(timer);
     const data = await r.json().catch(() => ({}));
     if (r.ok) {
       const txt = (data.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join('');
@@ -502,12 +507,14 @@ const onPhoto = async e => {
   const full = resize(img, 1024, .8);
   draft = newDraft({thumb: resize(img, 160, .6)});
   openReview(full);
+  const slow = setTimeout(() => $('analyzingMsg').textContent = 'Still working… this can take a few seconds', 8000);
   try {
     const out = await analyze(full.split(',')[1]);
     draft.name = out.meal || 'Meal'; draft.items = out.items || [];
     $('notes').textContent = out.notes || '';
     if (!draft.items.length) $('err').textContent = 'No food detected. Add items manually or retake.';
-  } catch (x) { $('err').textContent = x.message; }
+  } catch (x) { $('err').textContent = x.name === 'TimeoutError' ? 'The AI took too long to answer. Please try again.' : x.message; }
+  clearTimeout(slow);
   showForm();
 };
 $('file').onchange = onPhoto;
