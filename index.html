@@ -126,6 +126,7 @@ input[type=checkbox]{width:auto;transform:scale(1.3);margin-right:8px}
     <label>Items (edit anything that looks off)</label>
     <div id="items"></div>
     <button class="ghost" id="addItem">+ add item</button>
+    <button id="aiName" hidden style="width:100%;margin:8px 0">✨ Estimate calories with AI from the name</button>
     <div class="mute" id="notes"></div>
     <div class="big" style="margin:8px 0"><span id="sum">0</span> <span class="mute">kcal</span></div>
   </div>
@@ -397,7 +398,7 @@ const loadImg = file => new Promise((res, rej) => { const i = new Image(); i.onl
 const FOOD_PROMPT = 'Estimate the calories in this meal. Identify each distinct food item with a portion estimate. Respond with ONLY JSON: {"meal":"short name","items":[{"name":"food, portion","calories":int,"protein":int,"carbs":int,"fat":int}],"notes":"one short line about uncertainty"}. Macros in grams. If there is no food, return items as [].';
 const parseJSON = txt => JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
 
-async function analyzeClaude(key, b64) {
+async function analyzeClaude(key, b64, prompt = FOOD_PROMPT) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     signal: AbortSignal.timeout(60000),
     method: 'POST',
@@ -405,8 +406,8 @@ async function analyzeClaude(key, b64) {
     body: JSON.stringify({
       model: MODEL, max_tokens: 800,
       messages: [{role: 'user', content: [
-        {type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: b64}},
-        {type: 'text', text: FOOD_PROMPT}
+        ...(b64 ? [{type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: b64}}] : []),
+        {type: 'text', text: prompt}
       ]}]
     })
   });
@@ -415,7 +416,7 @@ async function analyzeClaude(key, b64) {
   return parseJSON(data.content.map(c => c.text || '').join(''));
 }
 
-async function analyzeGemini(key, b64) {
+async function analyzeGemini(key, b64, prompt = FOOD_PROMPT) {
   let lastErr;
   for (const model of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {   // fast model first; fall back if it fails
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 40000);
@@ -425,7 +426,7 @@ async function analyzeGemini(key, b64) {
       signal: ctl.signal,
       headers: {'content-type': 'application/json', 'x-goog-api-key': key},
       body: JSON.stringify({
-        contents: [{parts: [{inline_data: {mime_type: 'image/jpeg', data: b64}}, {text: FOOD_PROMPT}]}],
+        contents: [{parts: [...(b64 ? [{inline_data: {mime_type: 'image/jpeg', data: b64}}] : []), {text: prompt}]}],
         generationConfig: {responseMimeType: 'application/json'}
       })
     }); } catch (e) { clearTimeout(timer); lastErr = new Error(e.name === 'AbortError' ? 'The AI took too long to answer. Please try again.' : 'Network error — check your connection and try again.'); continue; }
@@ -442,11 +443,12 @@ async function analyzeGemini(key, b64) {
   throw lastErr;
 }
 
-async function analyze(b64) {
+async function analyze(b64, prompt = FOOD_PROMPT) {
   const key = store.get('key', '');
   if (!key) throw new Error('Add your API key in settings (⚙︎) first.');
-  return key.startsWith('sk-ant') ? analyzeClaude(key, b64) : analyzeGemini(key, b64);
+  return key.startsWith('sk-ant') ? analyzeClaude(key, b64, prompt) : analyzeGemini(key, b64, prompt);
 }
+const namePrompt = name => `Give typical nutrition for this packaged or common food: "${name}". Use the standard single serving or one package/bar as normally sold. Respond with ONLY JSON: {"meal":"short name","items":[{"name":"product, serving size (e.g. 1 bar, 50g)","calories":int,"protein":int,"carbs":int,"fat":int}],"notes":"one short line: this is an estimate from the product name"}. Macros in grams. If you do not recognise it, give your best generic estimate and say so in notes.`;
 
 /* ---------- review sheet ---------- */
 $('mealSel').innerHTML = MEALS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
@@ -478,12 +480,26 @@ function openReview(preview, msg) {
 function showForm() {
   $('mealSel').value = draft.meal; $('mealName').value = draft.name;
   $('amountRow').hidden = !draft.barcode;
+  $('aiName').hidden = !draft.canAI;
   if (draft.barcode) $('grams').value = draft.barcode.grams;
   renderItems(); $('analyzing').hidden = true; $('form').hidden = false;
 }
 const newDraft = (extra = {}) => ({thumb: '', items: [], name: '', meal: curMeal || guessMeal(), barcode: null, ...extra});
 
 $('mealName').oninput = e => draft.name = e.target.value;
+$('aiName').onclick = async () => {
+  const name = ($('mealName').value || (draft.items[0] && draft.items[0].name) || '').trim();
+  if (!name) { $('err').textContent = 'Type the food or product name first.'; return; }
+  const btn = $('aiName'); btn.disabled = true; btn.textContent = '✨ Estimating…'; $('err').textContent = '';
+  try {
+    const out = await analyze(null, namePrompt(name));
+    draft.name = draft.name || out.meal || name; draft.items = out.items || [];
+    $('mealName').value = draft.name; $('notes').textContent = out.notes || 'AI estimate from the name — check it against the label.';
+    renderItems();
+    if (!draft.items.length) $('err').textContent = 'The AI couldn’t estimate that. Type the calories from the label.';
+  } catch (x) { $('err').textContent = x.name === 'TimeoutError' ? 'The AI took too long. Try again.' : x.message; }
+  btn.disabled = false; btn.textContent = '✨ Estimate calories with AI from the name';
+};
 $('addItem').onclick = () => { draft.items.push({name: '', calories: 0}); renderItems(); };
 $('cancel').onclick = () => $('review').classList.remove('open');
 $('save').onclick = () => {
@@ -610,7 +626,7 @@ async function onCode(code) {
     $('notes').textContent = (p.estimated ? 'Calories worked out from the listed protein, carbs and fat. ' : `Nutrition from ${p.source}. `) + 'Adjust the amount you ate.';
   } catch (x) {
     // fall back to manual entry instead of a dead end
-    draft.name = x.name_ || ''; draft.barcode = null; draft.items = [{name: draft.name, calories: 0}];
+    draft.name = x.name_ || ''; draft.barcode = null; draft.items = [{name: draft.name, calories: 0}]; draft.canAI = true;
     showForm();
     $('err').textContent = x.message + ' Type the calories from the label below.';
     $('notes').textContent = 'Tip: the label’s “per serving” calories are fine — enter them in the box next to the item.';
@@ -646,7 +662,7 @@ $('addSnap').onclick = () => { $('add').classList.remove('open'); snapPhoto(); }
 $('addScan').onclick = () => { $('add').classList.remove('open'); startScan(); };
 $('addManual').onclick = () => {
   $('add').classList.remove('open');
-  draft = newDraft({items: [{name: '', calories: 0}]}); openReview(''); showForm(); $('notes').textContent = '';
+  draft = newDraft({items: [{name: '', calories: 0}], canAI: true}); openReview(''); showForm(); $('notes').textContent = '';
 };
 
 /* ---------- stats ---------- */
