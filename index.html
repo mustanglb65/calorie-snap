@@ -24,6 +24,10 @@ button.ghost{background:none;color:var(--mute);padding:8px}
 .big{font-size:32px;font-weight:700}
 .mute{color:var(--mute);font-size:14px}
 .macros{display:flex;gap:16px;margin-top:6px;font-size:14px;color:var(--mute)}
+.mbar{display:grid;grid-template-columns:62px 1fr 92px;gap:10px;align-items:center;font-size:14px;margin:6px 0}
+.mbar .t{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.mbar .t i{display:block;height:100%;width:0;transition:width .3s}
+.mbar .v{text-align:right;color:var(--mute);font-size:13px}
 .mealhead{display:flex;justify-content:space-between;align-items:center;font-weight:600}
 .mealhead small{color:var(--mute);font-weight:400;margin-left:6px}
 .entry{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
@@ -83,9 +87,10 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
       <div class="big"><span id="total">0</span> <span class="mute">kcal</span></div>
       <div class="mute" id="left"></div>
       <div class="mute" id="deficit"></div>
-      <div class="macros"><span>P <b id="mp">0</b>g</span><span>C <b id="mc">0</b>g</span><span>F <b id="mf">0</b>g</span></div>
     </div>
   </div>
+
+  <div class="card" id="macroCard"></div>
 
   <div class="card water">
     <div class="mealhead"><span>💧 Water</span><span><b id="wml">0</b><small> / <span id="wgoal"></span> ml</small></span></div>
@@ -173,7 +178,7 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
   <div class="card" id="planOut" style="margin:14px 0 0"></div>
   <div class="err" id="planWarn"></div>
   <div class="row" style="margin-top:12px"><button id="planClose">Close</button><button class="primary" id="planSave">Save plan</button></div>
-  <p class="mute">Uses the Mifflin‑St Jeor formula. About 7,700 kcal ≈ 1 kg of body weight. These are estimates, not medical advice — check with a doctor before a big diet change.</p>
+  <p class="mute">Uses the Mifflin‑St Jeor formula. Macros: protein 1.6 g per kg of body weight, fat about 27% of calories, carbs fill the rest. About 7,700 kcal ≈ 1 kg of body weight. These are estimates, not medical advice — check with a doctor before a big diet change.</p>
 </div></div>
 
 <!-- Stats sheet -->
@@ -227,6 +232,14 @@ const calcPlan = (p, weightKg) => {
   const wrongWay = dir && p.target && ((dir < 0 && p.target >= w) || (dir > 0 && p.target <= w));
   return {w, bmr: Math.round(bmr), tdee: Math.round(tdee), target: Math.round(target), delta: Math.round(real), floored, weeks, wrongWay, protein: Math.round(w * 1.6)};
 };
+const macroSplit = (kcal, weightKg) => {
+  // protein 1.6 g/kg (or 25% of kcal without a weight), fat 27% of kcal, carbs = the rest
+  const protein = weightKg ? Math.round(weightKg * 1.6) : Math.round(kcal * 0.25 / 4);
+  const fat = Math.round(kcal * 0.27 / 9);
+  const carbs = Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
+  return {protein, carbs, fat};
+};
+const macroTargets = () => { const pl = plan(); return macroSplit(goal(), pl ? pl.w : null); };
 const getProfile = () => store.get('profile', null);
 const latestWeight = () => { const w = store.get('weight', {}), k = Object.keys(w).sort().pop(); return k ? w[k] : null; };
 const plan = () => calcPlan(getProfile(), latestWeight());
@@ -247,13 +260,18 @@ function render() {
   const sum = (arr, k) => Math.round(arr.reduce((a, e) => a + (e[k] || 0), 0));
   const total = sum(entries, 'calories');
   $('total').textContent = total;
-  $('mp').textContent = sum(entries, 'protein'); $('mc').textContent = sum(entries, 'carbs'); $('mf').textContent = sum(entries, 'fat');
   const rem = goal() - total;
   $('left').textContent = rem >= 0 ? `${rem} left of ${goal()}` : `${-rem} over ${goal()}`;
   const pl = plan();
   $('deficit').textContent = pl ? `Maintenance ${pl.tdee} · ${total <= pl.tdee ? 'deficit' : 'surplus'} ${Math.abs(pl.tdee - total)}` : '';
   $('arc').setAttribute('stroke-dashoffset', 314 * (1 - Math.min(total / goal(), 1)));
   $('arc').setAttribute('stroke', rem < 0 ? '#f87171' : '#4ade80');
+
+  const mt = macroTargets(), cols = {protein: '#f472b6', carbs: '#fbbf24', fat: '#a78bfa'};
+  $('macroCard').innerHTML = [['protein', 'Protein'], ['carbs', 'Carbs'], ['fat', 'Fat']].map(([k, l]) => {
+    const v = sum(entries, k), t = mt[k];
+    return `<div class="mbar"><span>${l}</span><div class="t"><i style="width:${Math.min(100, v / t * 100)}%;background:${v > t * 1.1 ? '#f87171' : cols[k]}"></i></div><span class="v"><b style="color:var(--text)">${v}</b> / ${t} g</span></div>`;
+  }).join('');
 
   const w = getWater()[dayKey(day)] || 0;
   $('wml').textContent = w; $('wgoal').textContent = wgoal();
@@ -513,10 +531,11 @@ function updatePlanPreview() {
   if (!p) { out.innerHTML = '<span class="mute">Fill in your age, height and weight to see your plan.</span>'; return; }
   const r = calcPlan(p, p.weight);
   const sign = r.delta > 0 ? '+' : '';
+  const m = macroSplit(r.target, r.w);
   out.innerHTML = `<div class="mute">Daily calories to maintain weight</div><div class="big">${r.tdee} <span class="mute">kcal</span></div>
     <div class="mute" style="margin-top:8px">Your daily target</div><div class="big" style="color:var(--accent)">${r.target} <span class="mute">kcal</span></div>
     <div class="mute" style="margin-top:8px">${r.delta === 0 ? 'Eating at maintenance' : `${sign}${r.delta} kcal/day vs maintenance ≈ ${sign}${(r.delta * 7 / 7700).toFixed(2)} kg/week`}</div>
-    <div class="mute">Resting burn (BMR): ${r.bmr} kcal · Protein goal ≈ ${r.protein} g/day</div>` +
+    <div class="mute">Resting burn (BMR): ${r.bmr} kcal</div><div class="mute">Daily macros: <b style="color:var(--text)">${m.protein} g</b> protein · <b style="color:var(--text)">${m.carbs} g</b> carbs · <b style="color:var(--text)">${m.fat} g</b> fat</div>` +
     (r.weeks ? `<div class="mute">Estimated time to ${p.target} kg: ~${Math.ceil(r.weeks)} weeks</div>` : '');
   const warn = [];
   if (r.floored) warn.push(`Target raised to the minimum safe level (${r.target} kcal) — a slower pace is recommended.`);
