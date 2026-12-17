@@ -197,10 +197,10 @@ input{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px 
   <h2 style="margin-top:0">Settings</h2>
   <div class="row"><div><label>Daily calorie goal (used if no 🎯 plan is set)</label><input id="goal" type="number" inputmode="numeric"></div>
   <div><label>Daily water goal (ml)</label><input id="wgoalIn" type="number" inputmode="numeric"></div></div>
-  <label>Anthropic API key (stored only on this device)</label><input id="key" type="password" placeholder="sk-ant-…">
+  <label>AI API key for photo estimates — Anthropic (sk-ant-…) or Google Gemini key. Stored only on this device.</label><input id="key" type="password" placeholder="paste your key">
   <label>USDA API key (optional — get a free one at fdc.nal.usda.gov/api-key-signup for a higher barcode lookup limit)</label><input id="usdaKey" placeholder="leave blank to use the shared demo key">
   <div class="row" style="margin-top:12px"><button id="exportBtn">Export data</button><button class="primary" id="saveSettings">Done</button></div>
-  <p class="mute">Photos are sent to the Anthropic API for analysis. Barcodes are looked up on Open Food Facts, then USDA FoodData Central. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
+  <p class="mute">Photos are sent to the AI provider whose key you entered (Anthropic or Google) for analysis. Barcodes are looked up on Open Food Facts, then USDA FoodData Central. Estimates are approximate — adjust them if needed. A new day starts at midnight and everything resets to 0; past days stay in your history (use ‹ ›).</p>
 </div></div>
 
 <script>
@@ -325,9 +325,10 @@ function resize(img, max, q) {
 }
 const loadImg = file => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
 
-async function analyze(b64) {
-  const key = store.get('key', '');
-  if (!key) throw new Error('Add your Anthropic API key in settings (⚙︎) first.');
+const FOOD_PROMPT = 'Estimate the calories in this meal. Identify each distinct food item with a portion estimate. Respond with ONLY JSON: {"meal":"short name","items":[{"name":"food, portion","calories":int,"protein":int,"carbs":int,"fat":int}],"notes":"one short line about uncertainty"}. Macros in grams. If there is no food, return items as [].';
+const parseJSON = txt => JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
+
+async function analyzeClaude(key, b64) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'},
@@ -335,14 +336,42 @@ async function analyze(b64) {
       model: MODEL, max_tokens: 800,
       messages: [{role: 'user', content: [
         {type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: b64}},
-        {type: 'text', text: 'Estimate the calories in this meal. Identify each distinct food item with a portion estimate. Respond with ONLY JSON: {"meal":"short name","items":[{"name":"food, portion","calories":int,"protein":int,"carbs":int,"fat":int}],"notes":"one short line about uncertainty"}. Macros in grams. If there is no food, return items as [].'}
+        {type: 'text', text: FOOD_PROMPT}
       ]}]
     })
   });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error?.message || 'API error ' + r.status);
-  const txt = data.content.map(c => c.text || '').join('');
-  return JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
+  return parseJSON(data.content.map(c => c.text || '').join(''));
+}
+
+async function analyzeGemini(key, b64) {
+  let lastErr;
+  for (const model of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {   // fall back if the first is busy
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: {'content-type': 'application/json', 'x-goog-api-key': key},
+      body: JSON.stringify({
+        contents: [{parts: [{inline_data: {mime_type: 'image/jpeg', data: b64}}, {text: FOOD_PROMPT}]}],
+        generationConfig: {responseMimeType: 'application/json'}
+      })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const txt = (data.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join('');
+      if (!txt) throw new Error('The model returned no answer. Try another photo.');
+      return parseJSON(txt);
+    }
+    lastErr = new Error(data.error?.message || 'API error ' + r.status);
+    if (![429, 500, 503, 404].includes(r.status)) break;
+  }
+  throw lastErr;
+}
+
+async function analyze(b64) {
+  const key = store.get('key', '');
+  if (!key) throw new Error('Add your API key in settings (⚙︎) first.');
+  return key.startsWith('sk-ant') ? analyzeClaude(key, b64) : analyzeGemini(key, b64);
 }
 
 /* ---------- review sheet ---------- */
